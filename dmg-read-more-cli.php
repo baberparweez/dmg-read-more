@@ -15,6 +15,9 @@ if (defined('WP_CLI') && WP_CLI) {
 		 * [--date-after=<date>]
 		 * : Posts published after this date (YYYY-MM-DD).
 		 *
+		 * [--txt]
+		 * : Write matched post IDs to text files containing 500 IDs each.
+		 *
 		 * ## EXAMPLES
 		 *
 		 * wp dmg-read-more search
@@ -24,69 +27,162 @@ if (defined('WP_CLI') && WP_CLI) {
 		 */
 		public function search($args, $assoc_args)
 		{
-			// Set up the WP_Query arguments
-			$query_args = [
-				'post_type'      => 'post',          // Search only for posts
-				'post_status'    => 'publish',       // Search only for published posts
-				'posts_per_page' => -1,              // Retrieve all matching posts
-				'date_query'     => [],              // Initialize an empty date_query array
+			global $wpdb;
+
+			$timezone = wp_timezone();
+			$now = new \DateTimeImmutable('now', $timezone);
+
+			$date_before_value = \WP_CLI\Utils\get_flag_value($assoc_args, 'date-before');
+			$date_after_value = \WP_CLI\Utils\get_flag_value($assoc_args, 'date-after');
+			$write_text_files = \WP_CLI\Utils\get_flag_value($assoc_args, 'txt', false);
+
+			$date_before = $this->parse_date_arg($date_before_value, 'date-before', $timezone);
+			$date_after = $this->parse_date_arg($date_after_value, 'date-after', $timezone);
+
+			if (!$date_before && !$date_after) {
+				$date_before = $now;
+				$date_after = $now->modify('-30 days');
+			}
+
+			if ($date_before && $date_after && $date_after > $date_before) {
+				WP_CLI::error('The --date-after value must be earlier than --date-before.');
+			}
+
+			$where = [
+				"post_type = 'post'",
+				"post_status = 'publish'",
+				'post_content LIKE %s',
 			];
 
-			// Check if the --date-before option is provided
-			if (isset($assoc_args['date-before'])) {
-				// Add a 'before' condition to the date_query
-				$query_args['date_query'][] = [
-					'before'    => $assoc_args['date-before'],
-					'inclusive' => true,
-				];
-			} else {
-				// If --date-before is not provided, default to posts within the last 30 days
-				$query_args['date_query'][] = [
-					'after'     => date('Y-m-d', strtotime('-30 days')),
-					'inclusive' => true,
-				];
+			$params = [
+				'%' . $wpdb->esc_like('<!-- wp:create-block/dmg-read-more') . '%',
+			];
+
+			if ($date_after) {
+				$where[] = 'post_date >= %s';
+				$params[] = $date_after->setTime(0, 0, 0)->format('Y-m-d H:i:s');
 			}
 
-			// Check if the --date-after option is provided
-			if (isset($assoc_args['date-after'])) {
-				// Add an 'after' condition to the date_query
-				$query_args['date_query'][] = [
-					'after'     => $assoc_args['date-after'],
-					'inclusive' => true,
-				];
+			if ($date_before) {
+				$where[] = 'post_date <= %s';
+				$params[] = $date_before->setTime(23, 59, 59)->format('Y-m-d H:i:s');
 			}
 
-			// Execute the WP_Query with the prepared arguments
-			$query = new WP_Query($query_args);
-			$post_ids = [];
+			$limit = 500;
+			$last_id = 0;
+			$total_found = 0;
+			$batch_counter = 0;
+			$written_files = [];
+			$output_directory = null;
 
-			// Check if the query has any posts
-			if ($query->have_posts()) {
-				// Loop through each post
-				while ($query->have_posts()) {
-					$query->the_post();
-					$post_content = get_the_content();
+			do {
+				$loop_where = $where;
+				$loop_params = $params;
 
-					// Check if the post content contains the Gutenberg block comment
-					if (strpos($post_content, '<!-- wp:create-block/dmg-read-more') !== false) {
-						// If the block is found, add the post ID to the $post_ids array
-						$post_ids[] = get_the_ID();
+				$loop_where[] = 'ID > %d';
+				$loop_params[] = $last_id;
+				$loop_params[] = $limit;
+
+				$sql = sprintf(
+					'SELECT ID FROM %s WHERE %s ORDER BY ID ASC LIMIT %%d',
+					$wpdb->posts,
+					implode(' AND ', $loop_where)
+				);
+
+				$prepared = $wpdb->prepare($sql, $loop_params);
+				$batch_ids = $wpdb->get_col($prepared);
+
+				if ($wpdb->last_error) {
+					WP_CLI::error(sprintf('Database error: %s', $wpdb->last_error));
+				}
+
+				if (!empty($batch_ids)) {
+					if ($write_text_files) {
+						if ($output_directory === null) {
+							$output_directory = $this->prepare_output_directory();
+						}
+
+						$batch_counter++;
+						if ($output_directory) {
+							$file_path = trailingslashit($output_directory) . sprintf('post_ids_%d.txt', $batch_counter);
+							$written = file_put_contents(
+								$file_path,
+								implode(PHP_EOL, $batch_ids) . PHP_EOL,
+								LOCK_EX
+							);
+
+							if ($written === false) {
+								WP_CLI::warning(sprintf('Failed to write post IDs to %s.', $file_path));
+							} else {
+								$written_files[] = $file_path;
+							}
+						}
 					}
+
+					foreach ($batch_ids as $post_id) {
+						WP_CLI::log((string) $post_id);
+					}
+
+					$total_found += count($batch_ids);
+					$last_id = (int) end($batch_ids);
 				}
-				// Reset the global post data after the loop
-				wp_reset_postdata();
+			} while (!empty($batch_ids) && count($batch_ids) === $limit);
+
+			if ($total_found === 0) {
+				WP_CLI::log('No posts found containing the dmg-read-more block within the specified date range.');
+				return;
 			}
 
-			// Check if any post IDs were found
-			if (!empty($post_ids)) {
-				// Loop through each post ID and log it using WP_CLI::log()
-				foreach ($post_ids as $post_id) {
-					WP_CLI::log($post_id);
+			if ($write_text_files && !empty($written_files)) {
+				WP_CLI::log('Post IDs written to:');
+				foreach ($written_files as $file) {
+					WP_CLI::log(sprintf(' - %s', $file));
 				}
-			} else {
-				// If no posts were found, display an error message using WP_CLI::error()
-				WP_CLI::error('No posts found containing the Gutenberg block within the specified date range.');
 			}
+
+			WP_CLI::success(sprintf('Found %d post(s).', $total_found));
+		}
+
+		private function parse_date_arg($value, $flag, \DateTimeZone $timezone)
+		{
+			if (empty($value)) {
+				return null;
+			}
+
+			$date = \DateTimeImmutable::createFromFormat('Y-m-d', $value, $timezone);
+
+			if (!$date || $date->format('Y-m-d') !== $value) {
+				WP_CLI::error(sprintf('Invalid %s value. Please use the YYYY-MM-DD format.', $flag));
+			}
+
+			return $date;
+		}
+
+		private function prepare_output_directory()
+		{
+			$uploads = wp_get_upload_dir();
+
+			if (!empty($uploads['error'])) {
+				WP_CLI::warning(sprintf('Unable to determine uploads directory: %s', $uploads['error']));
+				return null;
+			}
+
+			$base_dir = trailingslashit($uploads['basedir']) . 'dmg-read-more';
+
+			if (!wp_mkdir_p($base_dir)) {
+				WP_CLI::warning(sprintf('Unable to create base output directory at %s.', $base_dir));
+				return null;
+			}
+
+			$timestamp = wp_date('Ymd-His');
+			$run_dir = trailingslashit($base_dir) . 'post-ids-' . $timestamp;
+
+			if (!wp_mkdir_p($run_dir)) {
+				WP_CLI::warning(sprintf('Unable to create run output directory at %s.', $run_dir));
+				return null;
+			}
+
+			return $run_dir;
 		}
 	}
 

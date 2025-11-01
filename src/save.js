@@ -1,14 +1,24 @@
+import { __ } from "@wordpress/i18n";
 import { useBlockProps } from "@wordpress/block-editor";
 
 const Save = ({ attributes }) => {
-	const { selectedPostId } = attributes;
+	const { selectedPostTitle, selectedPostPermalink } = attributes;
 
 	const blockProps = useBlockProps.save({
-		className: "dmg-read-more-block",
-		"data-post-id": selectedPostId,
+		className: "dmg-read-more",
 	});
 
-	return <div {...blockProps}></div>;
+	if (!selectedPostTitle || !selectedPostPermalink) {
+		return <p {...blockProps} />;
+	}
+
+	return (
+		<p {...blockProps}>
+			{__("Read More", "dmg-read-more")}
+			{": "}
+			<a href={selectedPostPermalink}>{selectedPostTitle}</a>
+		</p>
+	);
 };
 
 export default Save;

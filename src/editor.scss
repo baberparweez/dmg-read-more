@@ -3,7 +3,22 @@
 }
 
 .dmg-read-more-block {
+	&__result {
+		display: block;
+		width: 100%;
+		margin-bottom: 8px;
+		text-align: left;
+	}
+
+	&__placeholder {
+		color: #757575;
+		font-style: italic;
+	}
+
 	&__pagination {
-		text-align: center;
+		display: flex;
+		justify-content: center;
+		gap: 0.5rem;
+		margin: 12px 0;
 	}
 }
