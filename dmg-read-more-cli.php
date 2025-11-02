@@ -160,16 +160,22 @@ if (defined('WP_CLI') && WP_CLI) {
 
 		private function prepare_output_directory()
 		{
-			$uploads = wp_get_upload_dir();
+			$uploads = wp_upload_dir();
 
 			if (!empty($uploads['error'])) {
 				WP_CLI::warning(sprintf('Unable to determine uploads directory: %s', $uploads['error']));
 				return null;
 			}
 
-			$base_dir = trailingslashit($uploads['basedir']) . 'dmg-read-more';
+			$base_dir = $uploads['basedir'];
+			$resolved_base_dir = realpath($base_dir);
+			if ($resolved_base_dir !== false) {
+				$base_dir = $resolved_base_dir;
+			}
 
-			if (!wp_mkdir_p($base_dir)) {
+			$base_dir = trailingslashit(wp_normalize_path($base_dir)) . 'dmg-read-more';
+
+			if (!wp_mkdir_p($base_dir) && !is_dir($base_dir)) {
 				WP_CLI::warning(sprintf('Unable to create base output directory at %s.', $base_dir));
 				return null;
 			}
@@ -177,7 +183,7 @@ if (defined('WP_CLI') && WP_CLI) {
 			$timestamp = wp_date('Ymd-His');
 			$run_dir = trailingslashit($base_dir) . 'post-ids-' . $timestamp;
 
-			if (!wp_mkdir_p($run_dir)) {
+			if (!wp_mkdir_p($run_dir) && !is_dir($run_dir)) {
 				WP_CLI::warning(sprintf('Unable to create run output directory at %s.', $run_dir));
 				return null;
 			}
